@@ -470,6 +470,26 @@ blueprint:
           default: true
           selector:
             boolean:
+        clear_notif_vehicle_stopped:
+          name: 🧹 Clear notifications when the vehicle stops
+          description: |-
+            Remove the itinerary notification from the phone once the driving sensor has been off for the delay below, so it does not have to be dismissed manually
+
+            > Not cleared while a gate is open if a closing behavior is set to 'Notification request' or 'Cancelable timer', to keep the closing request
+          default: false
+          selector:
+            boolean:
+        clear_notif_delay:
+          name: ⌛ Clear notifications delay
+          description: |-
+            How long the driving sensor must stay off before the notification is cleared
+            > *Only used if 'Clear notifications when the vehicle stops' is enabled*
+          default: 60
+          selector:
+            number:
+              min: 5
+              max: 600
+              unit_of_measurement: s
         phone_tts:
           name: 📳 Phone TTS
           description: Read notifications **aloud** on **Android** phones
@@ -1159,6 +1179,14 @@ triggers:
     entity_id: !input driving_sensors
     from: "off"
     to: "on"
+  - alias: Trigger when the user has stopped driving for the clear notifications delay
+    trigger: state
+    id: vehicle_stopped
+    entity_id: !input driving_sensors
+    to: "off"
+    for:
+      seconds: !input clear_notif_delay
+    enabled: !input clear_notif_vehicle_stopped
   - alias: Trigger when the blueprint the user added the blueprint, updated inputs, or HA started
     trigger: template
     id: blueprint_enabled
@@ -1169,6 +1197,38 @@ triggers:
     event: start
 
 actions:
+  - alias: If triggered by a vehicle stop
+    if:
+      - condition: trigger
+        id: vehicle_stopped
+    then:
+      - alias: Get the notify service of the driver
+        variables:
+          idx: "{{ driving_sensors.index(trigger.entity_id) }}"
+          notify_service: >-
+            {% if notify_services | length > idx %}
+              {{ notify_services[idx] }}
+            {% else %}
+              {{ none }}
+            {% endif %}
+          closing_request_pending: >-
+            {{
+              (
+                behavior.departure.closing in ['notif', 'timer']
+                or behavior.arrival.closing in ['notif', 'timer']
+              )
+              and gate | reject('is_state', ['off', 'closed']) | list | length > 0
+            }}
+      - alias: Only continue if a notify service exists and no closing request is pending
+        condition: "{{ notify_service is not none and not closing_request_pending }}"
+      - alias: Clear the itinerary notification
+        action: "{{ notify_service }}"
+        data:
+          message: clear_notification
+          data:
+            tag: itinerary-status
+        continue_on_error: true
+      - stop: Itinerary notification cleared
   - alias: If triggered by HA startup
     if:
       - condition: trigger
