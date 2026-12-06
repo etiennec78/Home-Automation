@@ -1204,13 +1204,8 @@ actions:
     then:
       - alias: Get the notify service of the driver
         variables:
-          idx: "{{ driving_sensors.index(trigger.entity_id) }}"
-          notify_service: >-
-            {% if notify_services | length > idx %}
-              {{ notify_services[idx] }}
-            {% else %}
-              {{ none }}
-            {% endif %}
+          idx: &idx "{{ driving_sensors.index(trigger.entity_id) }}"
+          notify_service: &notify_service "{{ notify_services[idx] | default(none) }}"
           closing_request_pending: >-
             {{
               (
@@ -1296,7 +1291,7 @@ actions:
         then:
           - alias: Set variables containing data related to the driver
             variables:
-              idx: "{{ driving_sensors.index(trigger.entity_id) }}"
+              idx: *idx
               driver: >-
                 {% if idx < persons | length %}
                   {{ persons[idx] }}
@@ -1312,12 +1307,7 @@ actions:
                 {% else %}
                   {{ none }}
                 {% endif %}
-              notify_service: >-
-                {% if notify_services | length > idx %}
-                  {{ notify_services[idx] }}
-                {% else %}
-                  {{ none }}
-                {% endif %}
+              notify_service: *notify_service
               ios_device: >-
                 {{
                   false if notify_service is none
