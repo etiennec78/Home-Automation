@@ -1206,13 +1206,20 @@ actions:
         variables:
           idx: &idx "{{ driving_sensors.index(trigger.entity_id) }}"
           notify_service: &notify_service "{{ notify_services[idx] | default(none) }}"
+          one_gate_open: &gate_open >-
+            {{
+              gate
+              | select('is_state', ['on', 'open', 'opening'])
+              | list
+              | length
+              > 0
+            }}
           closing_request_pending: >-
             {{
-              (
+              one_gate_open and (
                 behavior.departure.closing in ['notif', 'timer']
                 or behavior.arrival.closing in ['notif', 'timer']
               )
-              and gate | reject('is_state', ['off', 'closed']) | list | length > 0
             }}
       - alias: Only continue if a notify service exists and no closing request is pending
         condition: "{{ notify_service is not none and not closing_request_pending }}"
@@ -3995,13 +4002,7 @@ actions:
                   conditions:
                     - alias: Gate open
                       condition: template
-                      value_template: &gate_open >-
-                        {{
-                          gate
-                          | select('is_state', ['on', 'open', 'opening'])
-                          | list
-                          != []
-                        }}
+                      value_template: *gate_open
                     - alias: Opening request sent but not acknowledged yet
                       condition: template
                       value_template: >-
