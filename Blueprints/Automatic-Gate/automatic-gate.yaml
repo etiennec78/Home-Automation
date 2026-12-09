@@ -470,6 +470,19 @@ blueprint:
           default: true
           selector:
             boolean:
+        clear_notif_delay:
+          name: 🧹 Clear notifications when the vehicle stops
+          description: |-
+            Remove the itinerary notification from the phone once the driving sensor has been off for this delay, so it does not have to be dismissed manually
+            > Disabled if set to 0
+
+            > Not cleared while a gate is open if a closing behavior is set to 'Notification request' or 'Cancelable timer', to keep the closing request, nor while another driver is approaching or leaving, nor if the itinerary ended with an error
+          default: 0
+          selector:
+            number:
+              min: 0
+              max: 600
+              unit_of_measurement: s
         phone_tts:
           name: 📳 Phone TTS
           description: Read notifications **aloud** on **Android** phones
@@ -697,6 +710,9 @@ blueprint:
           default: true
           selector:
             boolean:
+
+trigger_variables:
+  clear_notif_delay: !input clear_notif_delay
 
 variables:
   MAX_INT: 2147483647
@@ -1159,6 +1175,14 @@ triggers:
     entity_id: !input driving_sensors
     from: "off"
     to: "on"
+  - alias: Trigger when the user has stopped driving for the clear notifications delay
+    trigger: state
+    id: vehicle_stopped
+    entity_id: !input driving_sensors
+    to: "off"
+    for:
+      seconds: !input clear_notif_delay
+    enabled: "{{ clear_notif_delay > 0 }}"
   - alias: Trigger when the blueprint the user added the blueprint, updated inputs, or HA started
     trigger: template
     id: blueprint_enabled
@@ -1169,6 +1193,88 @@ triggers:
     event: start
 
 actions:
+  - alias: If triggered by a vehicle stop
+    if:
+      - condition: trigger
+        id: vehicle_stopped
+    then:
+      - alias: Set variables related to the driver and the other drivers
+        variables:
+          idx: &idx "{{ driving_sensors.index(trigger.entity_id) }}"
+          notify_service: &notify_service "{{ notify_services[idx] | default(none) }}"
+          one_gate_open: &gate_open >-
+            {{
+              gate
+              | select('is_state', ['on', 'open', 'opening'])
+              | list
+              | length
+              > 0
+            }}
+          closing_request_pending: >-
+            {{
+              one_gate_open and (
+                behavior.departure.closing in ['notif', 'timer']
+                or behavior.arrival.closing in ['notif', 'timer']
+              )
+            }}
+          itinerary_sensor: "{{ itinerary_sensors[idx] }}"
+          itinerary_value: &get_itinerary_value >-
+            {%
+              set state = (
+                states(itinerary_sensor)
+                | from_json(default_itinerary_sensor_value)
+              )
+            %}
+            {%
+              if default_itinerary_sensor_value.keys() == state.keys()
+            %}
+              {{ state }}
+            {% else %}
+              {{ default_itinerary_sensor_value }}
+            {% endif %}
+          drivers_near_gate: &drivers_near_gate >-
+            {% set data = namespace(drivers_near_gate=[]) %}
+            {% for sensor_idx in range(itinerary_sensors | length) %}
+              {% if sensor_idx != idx %}
+                {%
+                  set value = (
+                    states(
+                      itinerary_sensors[sensor_idx]
+                    )
+                    | from_json(default_itinerary_sensor_value)
+                  )
+                %}
+                {% if value.status in ['on_approach', 'leaving'] %}
+                  {% if sensor_idx < persons | length %}
+                    {% set name_sensor = persons[sensor_idx] %}
+                  {% else %}
+                    {% set name_sensor = itinerary_sensors[sensor_idx] %}
+                  {% endif %}
+                  {%
+                    set data.drivers_near_gate = data.drivers_near_gate + [
+                      state_attr(name_sensor, 'friendly_name')
+                    ]
+                  %}
+                {% endif %}
+              {% endif %}
+            {% endfor %}
+            {{ data.drivers_near_gate }}
+      - alias: Only continue if a notify service exists, no error was notified, no closing request is pending and no other driver is near the gate
+        condition: >-
+          {{
+            notify_service is not none
+            and itinerary_value.error is none
+            and not closing_request_pending
+            and drivers_near_gate == []
+          }}
+      - alias: Clear the itinerary notification
+        action: "{{ notify_service }}"
+        data:
+          message: clear_notification
+          data:
+            tag: itinerary-status
+        continue_on_error: true
+      - stop: Itinerary notification cleared
   - alias: If triggered by HA startup
     if:
       - condition: trigger
@@ -1183,20 +1289,7 @@ actions:
             - alias: Get the current itinerary value
               variables:
                 itinerary_sensor: "{{ repeat.item }}"
-                itinerary_value: &get_itinerary_value >-
-                  {%
-                    set state = (
-                      states(itinerary_sensor)
-                      | from_json(default_itinerary_sensor_value)
-                    )
-                  %}
-                  {%
-                    if default_itinerary_sensor_value.keys() == state.keys()
-                  %}
-                    {{ state }}
-                  {% else %}
-                    {{ default_itinerary_sensor_value }}
-                  {% endif %}
+                itinerary_value: *get_itinerary_value
             - alias: Reset the itinerary status
               variables: &reset_itinerary
                 update:
@@ -1236,7 +1329,7 @@ actions:
         then:
           - alias: Set variables containing data related to the driver
             variables:
-              idx: "{{ driving_sensors.index(trigger.entity_id) }}"
+              idx: *idx
               driver: >-
                 {% if idx < persons | length %}
                   {{ persons[idx] }}
@@ -1252,12 +1345,7 @@ actions:
                 {% else %}
                   {{ none }}
                 {% endif %}
-              notify_service: >-
-                {% if notify_services | length > idx %}
-                  {{ notify_services[idx] }}
-                {% else %}
-                  {{ none }}
-                {% endif %}
+              notify_service: *notify_service
               ios_device: >-
                 {{
                   false if notify_service is none
@@ -3945,13 +4033,7 @@ actions:
                   conditions:
                     - alias: Gate open
                       condition: template
-                      value_template: &gate_open >-
-                        {{
-                          gate
-                          | select('is_state', ['on', 'open', 'opening'])
-                          | list
-                          != []
-                        }}
+                      value_template: *gate_open
                     - alias: Opening request sent but not acknowledged yet
                       condition: template
                       value_template: >-
@@ -4374,33 +4456,7 @@ actions:
                       then:
                         - alias: Get other drivers near the gate
                           variables:
-                            drivers_near_gate: >-
-                              {% set data = namespace(drivers_near_gate=[]) %}
-                              {% for sensor_idx in range(itinerary_sensors | length) %}
-                                {% if sensor_idx != idx %}
-                                  {%
-                                    set value = (
-                                      states(
-                                        itinerary_sensors[sensor_idx]
-                                      )
-                                      | from_json(default_itinerary_sensor_value)
-                                    )
-                                  %}
-                                  {% if value.status in ['on_approach', 'leaving'] %}
-                                    {% if sensor_idx < persons | length %}
-                                      {% set name_sensor = persons[sensor_idx] %}
-                                    {% else %}
-                                      {% set name_sensor = itinerary_sensors[sensor_idx] %}
-                                    {% endif %}
-                                    {%
-                                      set data.drivers_near_gate = data.drivers_near_gate + [
-                                        state_attr(name_sensor, 'friendly_name')
-                                      ]
-                                    %}
-                                  {% endif %}
-                                {% endif %}
-                              {% endfor %}
-                              {{ data.drivers_near_gate }}
+                            drivers_near_gate: *drivers_near_gate
                         - alias: If someone is currently approaching or leaving
                           if:
                             - condition: template
@@ -4724,7 +4780,7 @@ actions:
                 <<: *notification_data
                 notification_icon: mdi:alert
     continue_on_error: true
-  - alias: Restore itinerary sensor
+  - alias: Restore itinerary sensor, keeping track of the error
     sequence:
       - if:
           - condition: template
@@ -4734,7 +4790,12 @@ actions:
             target:
               entity_id: "{{ itinerary_sensor }}"
             data:
-              value: "{{ default_itinerary_sensor_value | to_json }}"
+              value: >-
+                {{
+                  default_itinerary_sensor_value
+                  | combine({'error': message_id})
+                  | to_json
+                }}
     continue_on_error: true
   - alias: Restore iBeacons
     sequence:
