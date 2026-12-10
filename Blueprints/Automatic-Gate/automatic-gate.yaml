@@ -3236,14 +3236,16 @@ actions:
                                 else MAX_INT
                               }}
                           timeout_type: >-
-                            {{
-                              timeouts
-                              | items
-                              | sort(attribute='1')
-                              | first
-                              | first
-                            }}
-                          timeout: "{{ max(timeouts[timeout_type], 0) }}"
+                            {% set earliest = namespace(key=none, seconds=none) %}
+                            {% for key, value in timeouts.items() %}
+                              {% set seconds = value | float(MAX_INT) %}
+                              {% if earliest.key is none or seconds < earliest.seconds %}
+                                {% set earliest.key = key %}
+                                {% set earliest.seconds = seconds %}
+                              {% endif %}
+                            {% endfor %}
+                            {{ earliest.key }}
+                          timeout: "{{ max(timeouts[timeout_type] | float(MAX_INT), 0) }}"
                       - alias: Wait for new driver position, vehicle left, travel time update or opening trigger
                         wait_for_trigger:
                           - alias: New position
@@ -4046,14 +4048,16 @@ actions:
                                 else MAX_INT
                               }}
                           timeout_type: >-
-                            {{
-                              timeouts
-                              | items
-                              | sort(attribute='1')
-                              | first
-                              | first
-                            }}
-                          trigger_timeout: "{{ max(timeouts[timeout_type], 0) }}"
+                            {% set earliest = namespace(key=none, seconds=none) %}
+                            {% for key, value in timeouts.items() %}
+                              {% set seconds = value | float(MAX_INT) %}
+                              {% if earliest.key is none or seconds < earliest.seconds %}
+                                {% set earliest.key = key %}
+                                {% set earliest.seconds = seconds %}
+                              {% endif %}
+                            {% endfor %}
+                            {{ earliest.key }}
+                          trigger_timeout: "{{ max(timeouts[timeout_type] | float(MAX_INT), 0) }}"
                       - alias: Wait for events before closing the gate
                         wait_for_trigger:
                           - alias: Manual closing
